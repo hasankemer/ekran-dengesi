@@ -1,8 +1,3 @@
-Tamam, bundan sonra parça eklemek yerine **tüm `src/App.jsx` dosyasını tek seferde** veriyorum. Önceki turda eklediğim Admin/Öğretmen kullanıcı düzenleme modalı, Tosya Bilim ve Sanat Merkezi açılış notu, puanlama mantığı kartı, giriş sayısı (`loginCount`) ve sıralama tablosu, etkinlik bazlı süre/puanlama ve Firestore entegrasyonu bu tek dosyada birleştirildi.
-
-GitHub'daki `hasankemer/ekran-dengesi` deposunda **`src/App.jsx`** dosyasını aç, tamamını sil ve aşağıdakini yapıştırıp **Commit changes** de:
-
-```jsx
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   collection,
@@ -1429,5 +1424,3 @@ export default function App() {
     </div>
   );
 }
-
-```
