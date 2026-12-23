@@ -1,3 +1,8 @@
+Tamam, bundan sonra parça eklemek yerine **tüm `src/App.jsx` dosyasını tek seferde** veriyorum. Önceki turda eklediğim Admin/Öğretmen kullanıcı düzenleme modalı, Tosya Bilim ve Sanat Merkezi açılış notu, puanlama mantığı kartı, giriş sayısı (`loginCount`) ve sıralama tablosu, etkinlik bazlı süre/puanlama ve Firestore entegrasyonu bu tek dosyada birleştirildi.
+
+GitHub'daki `hasankemer/ekran-dengesi` deposunda **`src/App.jsx`** dosyasını aç, tamamını sil ve aşağıdakini yapıştırıp **Commit changes** de:
+
+```jsx
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   collection,
@@ -13,18 +18,21 @@ import {
   Activity,
   Award,
   BarChart3,
+  BookOpen,
   CheckCircle2,
   Clock,
   Eye,
   EyeOff,
   KeyRound,
   LogOut,
+  Pencil,
   Plus,
   RotateCcw,
   Save,
   Shield,
   Smartphone,
   Trash2,
+  Trophy,
   Tv,
   UserCheck,
   Users,
@@ -97,6 +105,18 @@ function getLast7Days() {
     list.push(`${y}-${m}-${d}`);
   }
   return list;
+}
+
+function formatDateTime(iso) {
+  if (!iso) return 'Henüz yok';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return 'Henüz yok';
+  return dt.toLocaleString('tr-TR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 async function hashPassword(raw) {
@@ -181,7 +201,7 @@ function calculateLogScoreAndFeedback(form, settings) {
     deviceTotalMin,
     activityMinutes,
     activityTotalMin,
-    totalScore: totalScore,
+    totalScore,
     breakdown: {
       baseAndTarget: Math.round(baseAndTargetScore),
       activity: Math.round(activityScore),
@@ -191,6 +211,60 @@ function calculateLogScoreAndFeedback(form, settings) {
     consistencyWarning,
     feedbackText,
   };
+}
+
+function ScoringLogicCard({ settings }) {
+  const weights = settings.activityWeights || DEFAULT_SETTINGS.activityWeights;
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+      <div className="flex items-center gap-2 font-semibold text-slate-900">
+        <BookOpen className="w-4 h-4 text-emerald-600" />
+        Puanlama Mantığı
+      </div>
+      <p className="text-xs text-slate-600 leading-relaxed">
+        Amaç cezalandırmak değil, öz denetimi güçlendirmektir. Kayıt giren her öğrenci en az{' '}
+        <strong>{settings.baseAttendancePoint ?? 15}</strong> katılım puanı alır; günlük{' '}
+        <strong>{settings.dailyTargetMin ?? 120} dk</strong> hedefine uyduğunda{' '}
+        <strong>+{settings.targetBonusPoint ?? 20}</strong> bonus kazanır.
+      </p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+          <div className="font-medium text-slate-800 mb-1">Etkinlik Katsayıları (dk başına)</div>
+          <ul className="space-y-0.5 text-slate-600">
+            {ACTIVITY_OPTIONS.map((opt) => {
+              const val = weights[opt.key] ?? 0;
+              return (
+                <li key={opt.key} className="flex justify-between">
+                  <span>{opt.label}</span>
+                  <span className={val >= 0 ? 'text-emerald-700 font-medium' : 'text-amber-700'}>
+                    {val >= 0 ? `+${val}` : val}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+          <div>
+            <div className="font-medium text-slate-800">Uyku Öncesi Ekransız Geçiş</div>
+            <div className="text-slate-600">15 dk: +5 • 30 dk: +10 • 45+ dk: +15</div>
+          </div>
+          <div>
+            <div className="font-medium text-slate-800">Ekran Dışı Alternatifler</div>
+            <div className="text-slate-600">
+              Seçim başına +{settings.alternativePointEach ?? 4} (maks +{settings.alternativeCap ?? 12})
+            </div>
+          </div>
+          <div>
+            <div className="font-medium text-slate-800">Hedef Aşımı</div>
+            <div className="text-slate-600">
+              Hedef üstü her dk: -{settings.penaltyPerExtraMin ?? 0.25} (taban 5 puan korunur)
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export default function App() {
@@ -207,7 +281,7 @@ export default function App() {
   const [loginPassword, setLoginPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Password change modal (also forced when mustChangePassword is true)
+  // Password change modal
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [newPasswordConfirm, setNewPasswordConfirm] = useState('');
@@ -226,6 +300,16 @@ export default function App() {
     name: '',
     username: '',
     phone: '',
+    className: '',
+  });
+
+  // Admin & Teacher: edit user modal
+  const [editingUser, setEditingUser] = useState(null);
+  const [editForm, setEditForm] = useState({
+    name: '',
+    username: '',
+    phone: '',
+    branch: '',
     className: '',
   });
 
@@ -290,12 +374,10 @@ export default function App() {
   // Realtime listeners
   useEffect(() => {
     const unsubUsers = onSnapshot(collection(db, 'users'), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      setUsers(list);
+      setUsers(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
     const unsubLogs = onSnapshot(collection(db, 'screenLogs'), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      setLogs(list);
+      setLogs(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
     const unsubSettings = onSnapshot(doc(db, 'settings', 'scoring'), (snap) => {
       if (snap.exists()) {
@@ -364,8 +446,7 @@ export default function App() {
       return;
     }
 
-    const userRef = doc(db, 'users', candidate.id);
-    await updateDoc(userRef, {
+    await updateDoc(doc(db, 'users', candidate.id), {
       loginCount: increment(1),
       lastLoginAt: new Date().toISOString(),
     });
@@ -408,12 +489,17 @@ export default function App() {
       setStatusMessage('Öğretmen için en az 4 haneli cep telefonu girin.');
       return;
     }
+    const cleanUsername = teacherForm.username.trim().toLowerCase();
+    if (users.some((u) => (u.username || '').toLowerCase() === cleanUsername)) {
+      setStatusMessage('Bu kullanıcı adı zaten kullanımda.');
+      return;
+    }
     const id = `teacher_${Date.now()}`;
     const initialHash = await hashPassword(last4);
     await setDoc(doc(db, 'users', id), {
       id,
       name: teacherForm.name.trim(),
-      username: teacherForm.username.trim().toLowerCase(),
+      username: cleanUsername,
       phone: teacherForm.phone.trim(),
       branch: teacherForm.branch.trim(),
       role: 'teacher',
@@ -436,12 +522,17 @@ export default function App() {
       setStatusMessage('Öğrenci için en az 4 haneli cep telefonu girin.');
       return;
     }
+    const cleanUsername = studentForm.username.trim().toLowerCase();
+    if (users.some((u) => (u.username || '').toLowerCase() === cleanUsername)) {
+      setStatusMessage('Bu kullanıcı adı zaten kullanımda.');
+      return;
+    }
     const id = `student_${Date.now()}`;
     const initialHash = await hashPassword(last4);
     await setDoc(doc(db, 'users', id), {
       id,
       name: studentForm.name.trim(),
-      username: studentForm.username.trim().toLowerCase(),
+      username: cleanUsername,
       phone: studentForm.phone.trim(),
       className: studentForm.className.trim(),
       teacherId: currentUser.id,
@@ -455,6 +546,50 @@ export default function App() {
     });
     setStudentForm({ name: '', username: '', phone: '', className: '' });
     setStatusMessage('Öğrenci eklendi. İlk giriş parolası telefonun son 4 hanesidir.');
+  }
+
+  function openEditModal(user) {
+    setEditingUser(user);
+    setEditForm({
+      name: user.name || '',
+      username: user.username || '',
+      phone: user.phone || '',
+      branch: user.branch || '',
+      className: user.className || '',
+    });
+  }
+
+  async function handleUpdateUser(e) {
+    e.preventDefault();
+    if (!editingUser || !currentUser) return;
+
+    const isAdmin = currentUser.role === 'admin';
+    const isTeacherOwner =
+      currentUser.role === 'teacher' &&
+      editingUser.role === 'student' &&
+      editingUser.teacherId === currentUser.id;
+    if (!isAdmin && !isTeacherOwner) return;
+
+    const cleanUsername = editForm.username.trim().toLowerCase();
+    const duplicate = users.find(
+      (u) => u.id !== editingUser.id && (u.username || '').toLowerCase() === cleanUsername
+    );
+    if (duplicate) {
+      setStatusMessage('Bu kullanıcı adı başka bir hesaba ait.');
+      return;
+    }
+
+    const payload = {
+      name: editForm.name.trim(),
+      username: cleanUsername,
+      phone: editForm.phone.trim(),
+      ...(editingUser.role === 'teacher' ? { branch: editForm.branch.trim() } : {}),
+      ...(editingUser.role === 'student' ? { className: editForm.className.trim() } : {}),
+    };
+
+    await updateDoc(doc(db, 'users', editingUser.id), payload);
+    setEditingUser(null);
+    setStatusMessage(`${payload.name} bilgileri güncellendi.`);
   }
 
   async function handleResetPasswordToPhone(user) {
@@ -519,8 +654,34 @@ export default function App() {
     setStatusMessage('Akşam öz denetim kaydın kaydedildi.');
   }
 
-  const teachers = useMemo(() => users.filter((u) => u.role === 'teacher'), [users]);
   const students = useMemo(() => users.filter((u) => u.role === 'student'), [users]);
+
+  const studentLeaderboard = useMemo(() => {
+    const scopedStudents =
+      currentUser?.role === 'teacher'
+        ? students.filter((s) => s.teacherId === currentUser.id)
+        : students;
+
+    return scopedStudents
+      .map((student) => {
+        const sLogs = logs.filter((l) => l.studentId === student.id);
+        const totalScore = sLogs.reduce((acc, l) => acc + (Number(l.score) || 0), 0);
+        const avgMinutes =
+          sLogs.length > 0
+            ? Math.round(
+                sLogs.reduce((acc, l) => acc + (Number(l.deviceTotalMin) || 0), 0) / sLogs.length
+              )
+            : 0;
+        return {
+          ...student,
+          logCount: sLogs.length,
+          totalScore,
+          avgMinutes,
+        };
+      })
+      .sort((a, b) => b.totalScore - a.totalScore || b.loginCount - a.loginCount);
+  }, [currentUser, students, logs]);
+
   const visibleUsersForManager = useMemo(() => {
     if (!currentUser) return [];
     if (currentUser.role === 'admin') {
@@ -560,66 +721,76 @@ export default function App() {
   if (!currentUser) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4 bg-slate-100">
-        <div className="w-full max-w-md bg-white rounded-2xl shadow-lg p-6 border border-slate-200">
-          <div className="flex items-center gap-3 mb-6">
-            <div className="p-3 rounded-xl bg-emerald-600 text-white">
-              <Activity className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold">EkranDengesi</h1>
-              <p className="text-xs text-slate-500">
-                Öğrenci Öz Denetim ve Ekran Süresi Takibi
-              </p>
-            </div>
-          </div>
-
-          {authError && (
-            <div className="mb-4 p-3 rounded-lg bg-red-50 text-red-700 text-sm">
-              {authError}
-            </div>
-          )}
-
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label className="block text-sm font-medium mb-1">Kullanıcı Adı</label>
-              <input
-                type="text"
-                required
-                value={loginUsername}
-                onChange={(e) => setLoginUsername(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                placeholder="admin veya kullanıcı adınız"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium mb-1">Parola</label>
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  className="w-full px-3 py-2 pr-10 rounded-lg border border-slate-300"
-                  placeholder="İlk girişte telefon son 4 hane"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  className="absolute right-2.5 top-2.5 text-slate-500"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+        <div className="w-full max-w-2xl space-y-4">
+          <div className="bg-white rounded-2xl shadow-lg p-6 border border-slate-200">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="p-3 rounded-xl bg-emerald-600 text-white">
+                <Activity className="w-6 h-6" />
+              </div>
+              <div>
+                <h1 className="text-xl font-bold">EkranDengesi</h1>
+                <p className="text-xs text-slate-500">
+                  Öğrenci Öz Denetim ve Ekran Süresi Takibi
+                </p>
               </div>
             </div>
 
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium"
-            >
-              Giriş Yap
-            </button>
-          </form>
+            <div className="mb-5 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium">
+              Bu uygulama Tosya Bilim ve Sanat Merkezi tarafından tasarlanmıştır.
+            </div>
+
+            {authError && (
+              <div className="mb-4 p-3 rounded-lg bg-red-50 text-red-700 text-sm">
+                {authError}
+              </div>
+            )}
+
+            <form onSubmit={handleLogin} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Kullanıcı Adı</label>
+                <input
+                  type="text"
+                  required
+                  value={loginUsername}
+                  onChange={(e) => setLoginUsername(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                  placeholder="admin veya kullanıcı adı"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium mb-1">Parola</label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    className="w-full px-3 py-2 pr-9 rounded-lg border border-slate-300 text-sm"
+                    placeholder="İlk giriş: son 4 hane"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-2.5 top-2.5 text-slate-500"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-sm"
+                >
+                  Giriş Yap
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <ScoringLogicCard settings={settings} />
         </div>
       </div>
     );
@@ -635,7 +806,8 @@ export default function App() {
             <div>
               <div className="font-bold text-slate-900">EkranDengesi</div>
               <div className="text-xs text-slate-500">
-                {currentUser.name} ({currentUser.role}) • Giriş: {currentUser.loginCount || 0}
+                {currentUser.name} ({currentUser.role}) • Giriş: {currentUser.loginCount || 0} •
+                Tosya BİLSEM
               </div>
             </div>
           </div>
@@ -666,145 +838,207 @@ export default function App() {
           </div>
         )}
 
-        {/* Admin & Teacher User Management */}
+        {/* Admin & Teacher Panels */}
         {(currentUser.role === 'admin' || currentUser.role === 'teacher') && (
-          <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="bg-white rounded-2xl border border-slate-200 p-5">
-              <h2 className="font-semibold text-base mb-4 flex items-center gap-2">
-                <Plus className="w-4 h-4 text-emerald-600" />
-                {currentUser.role === 'admin' ? 'Öğretmen Ekle' : 'Öğrenci Ekle'}
-              </h2>
-              <form
-                onSubmit={currentUser.role === 'admin' ? handleAddTeacher : handleAddStudent}
-                className="space-y-3"
-              >
-                <input
-                  required
-                  placeholder="Ad Soyad"
-                  value={
-                    currentUser.role === 'admin' ? teacherForm.name : studentForm.name
-                  }
-                  onChange={(e) =>
-                    currentUser.role === 'admin'
-                      ? setTeacherForm({ ...teacherForm, name: e.target.value })
-                      : setStudentForm({ ...studentForm, name: e.target.value })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                />
-                <input
-                  required
-                  placeholder="Kullanıcı adı"
-                  value={
-                    currentUser.role === 'admin'
-                      ? teacherForm.username
-                      : studentForm.username
-                  }
-                  onChange={(e) =>
-                    currentUser.role === 'admin'
-                      ? setTeacherForm({ ...teacherForm, username: e.target.value })
-                      : setStudentForm({ ...studentForm, username: e.target.value })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                />
-                <input
-                  required
-                  placeholder="Cep telefonu (son 4 hane ilk parola)"
-                  value={
-                    currentUser.role === 'admin' ? teacherForm.phone : studentForm.phone
-                  }
-                  onChange={(e) =>
-                    currentUser.role === 'admin'
-                      ? setTeacherForm({ ...teacherForm, phone: e.target.value })
-                      : setStudentForm({ ...studentForm, phone: e.target.value })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                />
-                <input
-                  placeholder={
-                    currentUser.role === 'admin' ? 'Branş' : 'Sınıf (ör. 6-A)'
-                  }
-                  value={
-                    currentUser.role === 'admin'
-                      ? teacherForm.branch
-                      : studentForm.className
-                  }
-                  onChange={(e) =>
-                    currentUser.role === 'admin'
-                      ? setTeacherForm({ ...teacherForm, branch: e.target.value })
-                      : setStudentForm({ ...studentForm, className: e.target.value })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                />
-                <button
-                  type="submit"
-                  className="w-full py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium"
+          <>
+            <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="bg-white rounded-2xl border border-slate-200 p-5">
+                <h2 className="font-semibold text-base mb-4 flex items-center gap-2">
+                  <Plus className="w-4 h-4 text-emerald-600" />
+                  {currentUser.role === 'admin' ? 'Öğretmen Ekle' : 'Öğrenci Ekle'}
+                </h2>
+                <form
+                  onSubmit={currentUser.role === 'admin' ? handleAddTeacher : handleAddStudent}
+                  className="space-y-3"
                 >
-                  Kaydet
-                </button>
-              </form>
-            </div>
+                  <input
+                    required
+                    placeholder="Ad Soyad"
+                    value={
+                      currentUser.role === 'admin' ? teacherForm.name : studentForm.name
+                    }
+                    onChange={(e) =>
+                      currentUser.role === 'admin'
+                        ? setTeacherForm({ ...teacherForm, name: e.target.value })
+                        : setStudentForm({ ...studentForm, name: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                  />
+                  <input
+                    required
+                    placeholder="Kullanıcı adı"
+                    value={
+                      currentUser.role === 'admin'
+                        ? teacherForm.username
+                        : studentForm.username
+                    }
+                    onChange={(e) =>
+                      currentUser.role === 'admin'
+                        ? setTeacherForm({ ...teacherForm, username: e.target.value })
+                        : setStudentForm({ ...studentForm, username: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                  />
+                  <input
+                    required
+                    placeholder="Cep telefonu (son 4 hane ilk parola)"
+                    value={
+                      currentUser.role === 'admin' ? teacherForm.phone : studentForm.phone
+                    }
+                    onChange={(e) =>
+                      currentUser.role === 'admin'
+                        ? setTeacherForm({ ...teacherForm, phone: e.target.value })
+                        : setStudentForm({ ...studentForm, phone: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                  />
+                  <input
+                    placeholder={
+                      currentUser.role === 'admin' ? 'Branş' : 'Sınıf (ör. 6-A)'
+                    }
+                    value={
+                      currentUser.role === 'admin'
+                        ? teacherForm.branch
+                        : studentForm.className
+                    }
+                    onChange={(e) =>
+                      currentUser.role === 'admin'
+                        ? setTeacherForm({ ...teacherForm, branch: e.target.value })
+                        : setStudentForm({ ...studentForm, className: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    className="w-full py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium"
+                  >
+                    Kaydet
+                  </button>
+                </form>
+              </div>
 
-            <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 overflow-x-auto">
+              <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 overflow-x-auto">
+                <h2 className="font-semibold text-base mb-4 flex items-center gap-2">
+                  <Users className="w-4 h-4 text-emerald-600" />
+                  Kullanıcı Listesi & Giriş Sayıları
+                </h2>
+                <table className="w-full text-sm text-left">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500">
+                      <th className="py-2 pr-3">Ad Soyad</th>
+                      <th className="py-2 pr-3">Rol</th>
+                      <th className="py-2 pr-3">Giriş</th>
+                      <th className="py-2 pr-3">Son Giriş</th>
+                      <th className="py-2 pr-3">Parola</th>
+                      <th className="py-2 text-right">İşlem</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleUsersForManager.map((u) => (
+                      <tr key={u.id} className="border-b border-slate-100">
+                        <td className="py-2.5 pr-3 font-medium">{u.name}</td>
+                        <td className="py-2.5 pr-3">{u.role}</td>
+                        <td className="py-2.5 pr-3 font-semibold">{u.loginCount || 0}</td>
+                        <td className="py-2.5 pr-3 text-xs text-slate-500">
+                          {formatDateTime(u.lastLoginAt)}
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          {u.mustChangePassword ? (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-xs">
+                              Varsayılan
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-xs">
+                              Değiştirildi
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 text-right space-x-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(u)}
+                            title="Düzenle"
+                            className="p-1.5 rounded border border-slate-200 hover:bg-slate-50"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleResetPasswordToPhone(u)}
+                            title="Telefon son 4 hanesine sıfırla"
+                            className="p-1.5 rounded border border-slate-200 hover:bg-slate-50"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleActive(u)}
+                            title="Aktif/Pasif"
+                            className="p-1.5 rounded border border-slate-200 hover:bg-slate-50"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteUser(u.id)}
+                            title="Sil"
+                            className="p-1.5 rounded border border-red-200 text-red-600 hover:bg-red-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* Student Score & Login Leaderboard */}
+            <section className="bg-white rounded-2xl border border-slate-200 p-5 overflow-x-auto">
               <h2 className="font-semibold text-base mb-4 flex items-center gap-2">
-                <Users className="w-4 h-4 text-emerald-600" />
-                Kullanıcı Listesi & Giriş Sayıları
+                <Trophy className="w-4 h-4 text-amber-500" />
+                {currentUser.role === 'admin'
+                  ? 'Genel Öğrenci Puan, Sıralama ve Giriş Raporu'
+                  : 'Sınıf Öğrenci Puan, Sıralama ve Giriş Raporu'}
               </h2>
               <table className="w-full text-sm text-left">
                 <thead>
                   <tr className="border-b border-slate-200 text-slate-500">
-                    <th className="py-2 pr-3">Ad Soyad</th>
-                    <th className="py-2 pr-3">Rol</th>
-                    <th className="py-2 pr-3">Giriş</th>
-                    <th className="py-2 pr-3">Parola</th>
-                    <th className="py-2 text-right">İşlem</th>
+                    <th className="py-2 pr-3">Sıra</th>
+                    <th className="py-2 pr-3">Öğrenci</th>
+                    <th className="py-2 pr-3">Sınıf</th>
+                    <th className="py-2 pr-3">Giriş Sayısı</th>
+                    <th className="py-2 pr-3">Kayıt Günü</th>
+                    <th className="py-2 pr-3">Ort. Süre</th>
+                    <th className="py-2 text-right">Toplam Puan</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleUsersForManager.map((u) => (
-                    <tr key={u.id} className="border-b border-slate-100">
-                      <td className="py-2.5 pr-3 font-medium">{u.name}</td>
-                      <td className="py-2.5 pr-3">{u.role}</td>
-                      <td className="py-2.5 pr-3">{u.loginCount || 0}</td>
-                      <td className="py-2.5 pr-3">
-                        {u.mustChangePassword ? (
-                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-xs">
-                            Varsayılan
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-xs">
-                            Değiştirildi
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 text-right space-x-1">
-                        <button
-                          onClick={() => handleResetPasswordToPhone(u)}
-                          title="Telefon son 4 hanesine sıfırla"
-                          className="p-1.5 rounded border border-slate-200 hover:bg-slate-50"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleToggleActive(u)}
-                          title="Aktif/Pasif"
-                          className="p-1.5 rounded border border-slate-200 hover:bg-slate-50"
-                        >
-                          <UserCheck className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleDeleteUser(u.id)}
-                          title="Sil"
-                          className="p-1.5 rounded border border-red-200 text-red-600 hover:bg-red-50"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                  {studentLeaderboard.map((s, idx) => (
+                    <tr key={s.id} className="border-b border-slate-100">
+                      <td className="py-2.5 pr-3 font-semibold">#{idx + 1}</td>
+                      <td className="py-2.5 pr-3 font-medium">{s.name}</td>
+                      <td className="py-2.5 pr-3 text-slate-600">{s.className || '-'}</td>
+                      <td className="py-2.5 pr-3">{s.loginCount || 0}</td>
+                      <td className="py-2.5 pr-3">{s.logCount}</td>
+                      <td className="py-2.5 pr-3">{s.avgMinutes} dk</td>
+                      <td className="py-2.5 text-right font-bold text-emerald-700">
+                        {s.totalScore}
                       </td>
                     </tr>
                   ))}
+                  {studentLeaderboard.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-4 text-center text-slate-500">
+                        Henüz öğrenci kaydı bulunmuyor.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
-            </div>
-          </section>
+            </section>
+          </>
         )}
 
         {/* Admin Scoring Settings */}
@@ -1075,7 +1309,74 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* Scoring logic visible to all signed-in users */}
+        <ScoringLogicCard settings={settings} />
       </main>
+
+      {/* Edit User Modal */}
+      {editingUser && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4">
+            <h3 className="font-bold text-lg">
+              {editingUser.role === 'teacher' ? 'Öğretmeni Düzenle' : 'Öğrenciyi Düzenle'}
+            </h3>
+            <form onSubmit={handleUpdateUser} className="space-y-3">
+              <input
+                required
+                placeholder="Ad Soyad"
+                value={editForm.name}
+                onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+              />
+              <input
+                required
+                placeholder="Kullanıcı adı"
+                value={editForm.username}
+                onChange={(e) => setEditForm({ ...editForm, username: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+              />
+              <input
+                required
+                placeholder="Cep telefonu"
+                value={editForm.phone}
+                onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+              />
+              {editingUser.role === 'teacher' ? (
+                <input
+                  placeholder="Branş"
+                  value={editForm.branch}
+                  onChange={(e) => setEditForm({ ...editForm, branch: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              ) : (
+                <input
+                  placeholder="Sınıf (ör. 6-A)"
+                  value={editForm.className}
+                  onChange={(e) => setEditForm({ ...editForm, className: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
+                >
+                  İptal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-sm"
+                >
+                  Güncelle
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Password Change Modal */}
       {pwModalOpen && (
@@ -1128,3 +1429,5 @@ export default function App() {
     </div>
   );
 }
+
+```
